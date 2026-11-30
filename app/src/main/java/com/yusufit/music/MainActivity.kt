@@ -213,7 +213,7 @@ class MainActivity : Activity() {
     private fun trackRow(index: Int, track: Track): View = TextView(this).apply {
         text = String.format("%02d   ♫  %s\\n       %s", index + 1, track.title, track.artist)
         textSize = 12f
-        setTextColor(if (index == current) green else text)
+        setTextColor(if (index == current) green else this@MainActivity.text)
         setPadding(dp(10), dp(10), dp(8), dp(10))
         background = box(if (index % 2 == 0) panel2 else bg)
         setOnClickListener { playAt(index) }
@@ -260,7 +260,7 @@ class MainActivity : Activity() {
                 setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                     override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) {
                         value.text = "${p - 15}"
-                        if (fromUser) setBand(index, (p - 15) * 100)
+                        if (fromUser) setBand(index, ((p - 15) * 100).toShort())
                     }
                     override fun onStartTrackingTouch(s: SeekBar?) {}
                     override fun onStopTrackingTouch(s: SeekBar?) {}
