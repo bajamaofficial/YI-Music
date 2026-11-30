@@ -19,7 +19,6 @@ import android.provider.MediaStore
 import android.view.Gravity
 import android.view.View
 import android.widget.*
-import java.util.concurrent.Executors
 import kotlin.math.max
 import kotlin.random.Random
 
@@ -27,487 +26,437 @@ data class Track(val id: Long, val title: String, val artist: String, val uri: U
 
 class MainActivity : Activity() {
     private val tracks = mutableListOf<Track>()
-    private val worker = Executors.newSingleThreadExecutor()
     private var player: MediaPlayer? = null
     private var equalizer: Equalizer? = null
     private var bassBoost: BassBoost? = null
     private var current = -1
-    private var isPrepared = false
-
-    private lateinit var root: LinearLayout
+    private var prepared = false
+    private var shuffle = false
+    private var repeat = false
+    private var screen = "PLAYER"
     private lateinit var content: LinearLayout
-    private lateinit var nowPlaying: TextView
-    private lateinit var timeLabel: TextView
-    private lateinit var playButton: Button
-    private lateinit var progress: SeekBar
-    private lateinit var libraryCount: TextView
-    private lateinit var visualizer: SpectrumView
-
-    private val bg = Color.rgb(12, 16, 18)
-    private val panel = Color.rgb(25, 32, 35)
-    private val panel2 = Color.rgb(17, 23, 25)
-    private val green = Color.rgb(154, 255, 75)
-    private val cyan = Color.rgb(80, 220, 220)
-    private val text = Color.rgb(235, 242, 238)
-    private val muted = Color.rgb(145, 158, 155)
+    private lateinit var titleText: TextView
+    private lateinit var timeText: TextView
+    private lateinit var seek: SeekBar
+    private lateinit var playBtn: Button
+    private lateinit var countText: TextView
+    private lateinit var spectrum: SpectrumView
+    private var volume = 0.8f
+    private var balance = 0f
+    private val green = Color.rgb(0, 255, 80)
+    private val lcd = Color.rgb(7, 24, 10)
+    private val metal = Color.rgb(190, 190, 190)
+    private val darkMetal = Color.rgb(105, 105, 105)
+    private val black = Color.rgb(5, 7, 6)
+    private val blue = Color.rgb(18, 48, 100)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        window.statusBarColor = Color.rgb(35, 35, 35)
+        window.navigationBarColor = Color.BLACK
         buildShell()
         showPlayer()
-        if (hasAudioPermission()) scanMusic() else requestPermissions(
+        if (hasPermission()) scanMusic() else requestPermissions(
             arrayOf(if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_AUDIO
-                    else Manifest.permission.READ_EXTERNAL_STORAGE), 70
+            else Manifest.permission.READ_EXTERNAL_STORAGE), 70
         )
     }
 
-    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
-
-    private fun box(color: Int, stroke: Int = Color.TRANSPARENT, radius: Float = 7f): GradientDrawable =
+    private fun dp(v: Int) = (v * resources.displayMetrics.density + 0.5f).toInt()
+    private fun shape(color: Int, stroke: Int = Color.DKGRAY, radius: Int = 2): GradientDrawable =
         GradientDrawable().apply {
-            setColor(color)
-            cornerRadius = dp(radius.toInt()).toFloat()
-            if (stroke != Color.TRANSPARENT) setStroke(dp(1), stroke)
+            setColor(color); cornerRadius = dp(radius).toFloat()
+            setStroke(dp(1), stroke)
         }
-
-    private fun label(value: String, size: Float, color: Int, bold: Boolean = false): TextView =
+    private fun txt(s: String, size: Float, color: Int, bold: Boolean = false): TextView =
         TextView(this).apply {
-            text = value
-            textSize = size
-            setTextColor(color)
-            if (bold) typeface = Typeface.create("sans-serif", Typeface.BOLD)
+            text = s; textSize = size; setTextColor(color)
+            typeface = if (bold) Typeface.create("monospace", Typeface.BOLD)
+                       else Typeface.create("monospace", Typeface.NORMAL)
         }
-
+    private fun button(s: String, action: () -> Unit): Button = Button(this).apply {
+        text = s; textSize = 11f; isAllCaps = false
+        setTextColor(Color.BLACK); typeface = Typeface.create("monospace", Typeface.BOLD)
+        background = shape(metal, Color.WHITE, 1)
+        minHeight = dp(38); minimumHeight = dp(38)
+        setPadding(dp(3), 0, dp(3), 0)
+        setOnClickListener { action() }
+    }
+    private fun row(): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+    }
+    private fun addGap(parent: LinearLayout, height: Int) {
+        parent.addView(View(this), LinearLayout.LayoutParams(1, dp(height)))
+    }
     private fun buildShell() {
-        root = LinearLayout(this).apply {
+        val outer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(12), dp(12), dp(12), dp(10))
-            setBackgroundColor(bg)
+            setPadding(dp(5), dp(5), dp(5), dp(5))
+            setBackgroundColor(Color.rgb(45, 45, 45))
         }
-        val top = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(12), dp(9), dp(12), dp(9))
-            background = box(panel, green)
+        val header = row().apply {
+            setPadding(dp(7), dp(5), dp(7), dp(5))
+            background = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
+                intArrayOf(Color.rgb(25, 65, 135), Color.rgb(5, 20, 65)))
         }
-        top.addView(label("YI", 25f, green, true))
-        val titleBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(9), 0, 0, 0) }
-        titleBox.addView(label("YI MUSIC", 17f, text, true))
-        titleBox.addView(label("YUSUF IT  •  CLASSIC / MODERN", 9f, muted, true))
-        top.addView(titleBox, LinearLayout.LayoutParams(0, -2, 1f))
-        top.addView(label("●  OFFLINE", 10f, green, true))
-        root.addView(top)
-
-        val tabs = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(0, dp(10), 0, dp(9))
+        header.addView(txt("YI", 17f, Color.WHITE, true))
+        header.addView(txt("  YI MUSIC  •  WINAMP CLASSIC", 12f, Color.WHITE, true),
+            LinearLayout.LayoutParams(0, -2, 1f))
+        header.addView(txt("—  □  ×", 12f, Color.WHITE, true))
+        outer.addView(header)
+        val nav = row().apply {
+            setPadding(0, dp(5), 0, dp(5))
+            background = shape(Color.rgb(135, 135, 135), Color.BLACK, 0)
         }
-        fun tab(name: String, action: () -> Unit) {
-            val b = Button(this).apply {
-                text = name
-                textSize = 10f
-                isAllCaps = false
-                setTextColor(green)
-                background = box(panel2, Color.rgb(65, 86, 75))
-                setOnClickListener { action() }
-            }
-            tabs.addView(b, LinearLayout.LayoutParams(0, dp(42), 1f).apply { marginEnd = dp(5) })
+        listOf("PLAYER", "EQUALIZER", "PLAYLIST").forEach { label ->
+            nav.addView(button(label) {
+                when (label) { "PLAYER" -> showPlayer(); "EQUALIZER" -> showEqualizer(); else -> showPlaylist() }
+            }, LinearLayout.LayoutParams(0, dp(37), 1f).apply { setMargins(dp(3), 0, dp(3), 0) })
         }
-        tab("PLAYER") { showPlayer() }
-        tab("EQUALIZER") { showEqualizer() }
-        tab("PLAYLIST") { showPlaylist() }
-        root.addView(tabs)
-
-        content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        root.addView(content, LinearLayout.LayoutParams(-1, 0, 1f))
-        root.addView(label("YI MUSIC  •  BUILT FOR MUSIC LOVERS", 9f, muted).apply {
-            gravity = Gravity.CENTER
-            setPadding(0, dp(8), 0, 0)
+        outer.addView(nav)
+        content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(4), dp(5), dp(4), dp(4))
+            background = shape(Color.rgb(150, 150, 150), Color.BLACK, 0)
+        }
+        outer.addView(content, LinearLayout.LayoutParams(-1, 0, 1f))
+        outer.addView(txt("YI MUSIC  /  YUSUF IT  /  LOCAL AUDIO PLAYER", 9f, Color.LTGRAY).apply {
+            gravity = Gravity.CENTER; setPadding(0, dp(5), 0, 0)
         })
-        setContentView(root)
+        setContentView(outer)
     }
-
-    private fun panelTitle(title: String, subtitle: String? = null): LinearLayout {
-        val box = LinearLayout(this).apply {
+    private fun classicPanel(title: String): LinearLayout {
+        val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(12), dp(9), dp(12), dp(9))
-            background = box(panel, Color.rgb(54, 72, 64))
+            setPadding(dp(5), dp(5), dp(5), dp(5))
+            background = shape(metal, Color.BLACK, 0)
         }
-        box.addView(label(title, 12f, green, true))
-        if (subtitle != null) box.addView(label(subtitle, 9f, muted))
-        return box
+        val bar = row().apply {
+            setPadding(dp(5), dp(3), dp(5), dp(3))
+            background = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
+                intArrayOf(Color.rgb(25, 65, 140), Color.rgb(5, 20, 65)))
+            addView(txt(title, 10f, Color.WHITE, true))
+            addView(txt("   YI", 9f, Color.LTGRAY), LinearLayout.LayoutParams(0, -2, 1f))
+            addView(txt("—  □  ×", 9f, Color.WHITE, true))
+        }
+        panel.addView(bar)
+        return panel
     }
-
+    private fun lcdLine(value: String, size: Float = 15f): TextView =
+        txt(value, size, green, true).apply {
+            setPadding(dp(5), dp(3), dp(5), dp(3))
+            background = shape(lcd, Color.rgb(55, 90, 55), 0)
+            maxLines = 1
+        }
     private fun showPlayer() {
-        content.removeAllViews()
-        content.addView(panelTitle("MAIN PLAYER", "CLASSIC WINAMP FEEL  •  MODERN ANDROID"))
-        val screen = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(12), dp(12), dp(12), dp(10))
-            background = box(Color.rgb(5, 12, 10), green)
-        }
-        screen.addView(label("NOW PLAYING", 9f, cyan, true))
-        nowPlaying = label(if (current in tracks.indices) tracks[current].title else "Pilih lagu dari playlist",
-            16f, green, true)
-        nowPlaying.maxLines = 1
-        screen.addView(nowPlaying)
-        timeLabel = label("00:00  /  00:00", 10f, cyan, true)
-        screen.addView(timeLabel)
-        progress = SeekBar(this).apply {
-            progressTintList = android.content.res.ColorStateList.valueOf(green)
-            thumbTintList = android.content.res.ColorStateList.valueOf(green)
+        screen = "PLAYER"; content.removeAllViews()
+        val p = classicPanel("YI MUSIC PLAYER")
+        p.addView(lcdLine("YI MUSIC  •  WINAMP CLASSIC", 11f))
+        titleText = lcdLine(if (current in tracks.indices) tracks[current].title else "NO TRACK LOADED", 14f)
+        p.addView(titleText)
+        timeText = lcdLine("00:00 / 00:00", 11f)
+        p.addView(timeText)
+        seek = SeekBar(this).apply {
+            max = 1000
+            progressTintList = android.content.res.ColorStateList.valueOf(Color.rgb(25, 80, 25))
+            thumbTintList = android.content.res.ColorStateList.valueOf(Color.DKGRAY)
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) {
-                    if (fromUser && isPrepared) {
-                        try { player?.seekTo(p) } catch (_: Exception) {}
-                    }
+                override fun onProgressChanged(s: SeekBar?, value: Int, fromUser: Boolean) {
+                    if (fromUser && prepared) try { player?.seekTo(value * (player?.duration ?: 1) / 1000) } catch (_: Exception) {}
                 }
                 override fun onStartTrackingTouch(s: SeekBar?) {}
                 override fun onStopTrackingTouch(s: SeekBar?) {}
             })
         }
-        screen.addView(progress)
-        content.addView(screen, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
-
-        visualizer = SpectrumView()
-        content.addView(visualizer, LinearLayout.LayoutParams(-1, dp(105)).apply { topMargin = dp(9) })
-
-        val controls = LinearLayout(this).apply {
-            gravity = Gravity.CENTER
-            setPadding(0, dp(8), 0, dp(8))
+        p.addView(seek)
+        val controls = row().apply { gravity = Gravity.CENTER; setPadding(0, dp(4), 0, dp(4)) }
+        fun ctl(label: String, action: () -> Unit, weight: Float = 1f) {
+            controls.addView(button(label, action),
+                LinearLayout.LayoutParams(0, dp(43), weight).apply { setMargins(dp(2), 0, dp(2), 0) })
         }
-        fun control(caption: String, action: () -> Unit, weight: Float = 1f): Button {
-            val b = Button(this).apply {
-                text = caption
-                textSize = 13f
-                isAllCaps = false
-                setTextColor(green)
-                background = box(panel, Color.rgb(65, 100, 72))
-                setOnClickListener { action() }
-            }
-            controls.addView(b, LinearLayout.LayoutParams(0, dp(48), weight).apply { marginEnd = dp(5) })
-            return b
+        ctl("|◀", { previous() }); ctl("▶", { toggle() }); ctl("❚❚", { pause() })
+        ctl("■", { stop() }); ctl("▶|", { next() })
+        p.addView(controls)
+        val modes = row()
+        val shuffleBtn = button(if (shuffle) "SHUFFLE ON" else "SHUFFLE") { shuffle = !shuffle; showPlayer() }
+        val repeatBtn = button(if (repeat) "REPEAT ON" else "REPEAT") { repeat = !repeat; showPlayer() }
+        modes.addView(shuffleBtn, LinearLayout.LayoutParams(0, dp(34), 1f).apply { setMargins(dp(2),0,dp(2),0) })
+        modes.addView(repeatBtn, LinearLayout.LayoutParams(0, dp(34), 1f).apply { setMargins(dp(2),0,dp(2),0) })
+        p.addView(modes)
+        p.addView(txt("VOLUME", 9f, Color.BLACK, true))
+        val vol = SeekBar(this).apply {
+            max = 100; progress = (volume * 100).toInt()
+            setOnSeekBarChangeListener(slider { value -> volume = value / 100f; setPlayerVolume() })
         }
-        control("|◀", { if (tracks.isNotEmpty()) playAt((current - 1).coerceAtLeast(0)) })
-        playButton = control("▶ / ❚❚", { togglePlayback() }, 1.4f)
-        control("▶|", { if (tracks.isNotEmpty()) playAt((current + 1) % tracks.size) })
-        content.addView(controls)
-
-        val libraryHeader = LinearLayout(this).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            addView(label("MUSIC LIBRARY", 11f, green, true), LinearLayout.LayoutParams(0, -2, 1f))
-            libraryCount = label("${tracks.size} TRACKS", 9f, muted)
-            addView(libraryCount)
+        p.addView(vol)
+        p.addView(txt("BALANCE   L  ◀────────●────────▶  R", 9f, Color.BLACK, true))
+        val bal = SeekBar(this).apply {
+            max = 200; progress = (balance * 100 + 100).toInt()
+            setOnSeekBarChangeListener(slider { value -> balance = (value - 100) / 100f; setPlayerVolume() })
         }
-        content.addView(libraryHeader)
-        val scroll = ScrollView(this)
-        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        tracks.take(5).forEachIndexed { index, track ->
-            list.addView(trackRow(index, track))
-        }
-        scroll.addView(list)
-        content.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
-        updateProgressLoop()
+        p.addView(bal)
+        content.addView(p)
+        spectrum = SpectrumView()
+        content.addView(spectrum, LinearLayout.LayoutParams(-1, dp(72)).apply { topMargin = dp(5) })
+        val library = classicPanel("PLAYLIST / LOCAL LIBRARY")
+        countText = txt("${tracks.size} TRACKS FOUND", 10f, Color.BLACK, true)
+        library.addView(countText)
+        val list = ScrollView(this)
+        val rows = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        tracks.take(4).forEachIndexed { i, t -> rows.addView(trackRow(i, t)) }
+        list.addView(rows)
+        library.addView(list, LinearLayout.LayoutParams(-1, 0, 1f))
+        content.addView(library, LinearLayout.LayoutParams(-1, 0, 1f).apply { topMargin = dp(5) })
+        updateLoop()
     }
-
-    private fun trackRow(index: Int, track: Track): View = TextView(this).apply {
-        text = String.format("%02d   ♫  %s\\n       %s", index + 1, track.title, track.artist)
-        textSize = 12f
-        setTextColor(if (index == current) green else this@MainActivity.text)
-        setPadding(dp(10), dp(10), dp(8), dp(10))
-        background = box(if (index % 2 == 0) panel2 else bg)
-        setOnClickListener { playAt(index) }
+    private fun slider(change: (Int) -> Unit) = object : SeekBar.OnSeekBarChangeListener {
+        override fun onProgressChanged(s: SeekBar?, value: Int, fromUser: Boolean) { if (fromUser) change(value) }
+        override fun onStartTrackingTouch(s: SeekBar?) {}
+        override fun onStopTrackingTouch(s: SeekBar?) {}
     }
-
+    private fun trackRow(i: Int, track: Track): View = TextView(this).apply {
+        text = String.format("%02d.  %s  —  %s", i + 1, track.title, track.artist)
+        textSize = 10f; typeface = Typeface.MONOSPACE
+        setTextColor(if (i == current) Color.WHITE else green)
+        setPadding(dp(6), dp(8), dp(5), dp(8))
+        background = shape(if (i == current) blue else Color.BLACK, Color.DKGRAY, 0)
+        setOnClickListener { playAt(i) }
+    }
     private fun showEqualizer() {
-        content.removeAllViews()
-        content.addView(panelTitle("10-BAND EQUALIZER", "LIVE AUDIO EFFECTS  •  ADJUST THE SOUND"))
-        val scroll = ScrollView(this)
-        val body = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(10), dp(10), dp(10), dp(10))
-            background = box(panel2)
-        }
-        val presets = listOf("Flat", "Rock", "Pop", "Jazz", "Classical", "Dance")
-        val presetRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        presets.forEach { preset ->
-            val b = Button(this).apply {
-                text = preset; textSize = 9f; isAllCaps = false
-                setTextColor(green); background = box(panel, Color.DKGRAY)
-                setOnClickListener { applyPreset(preset) }
-            }
-            presetRow.addView(b, LinearLayout.LayoutParams(0, dp(42), 1f).apply { marginEnd = dp(3) })
-        }
-        body.addView(presetRow)
+        screen = "EQUALIZER"; content.removeAllViews()
+        val p = classicPanel("GRAPHIC EQUALIZER")
+        val top = row()
+        top.addView(button("ON") { try { equalizer?.enabled = true } catch (_: Exception) {} })
+        top.addView(button("AUTO") {})
+        top.addView(button("PRESET") { applyPreset("Rock") })
+        p.addView(top)
         val bands = listOf("31", "62", "125", "250", "500", "1K", "2K", "4K", "8K", "16K")
-        val row = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            setPadding(0, dp(15), 0, dp(10))
-        }
-        bands.forEachIndexed { index, hz ->
-            val col = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                gravity = Gravity.CENTER
+        val sliders = row().apply { gravity = Gravity.CENTER; setPadding(0, dp(8), 0, dp(8)) }
+        bands.forEachIndexed { i, hz ->
+            val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER }
+            col.addView(txt("0", 8f, Color.BLACK))
+            val sb = SeekBar(this).apply {
+                max = 30; progress = 15; rotation = -90f
+                progressTintList = android.content.res.ColorStateList.valueOf(Color.DKGRAY)
+                thumbTintList = android.content.res.ColorStateList.valueOf(Color.BLACK)
+                setOnSeekBarChangeListener(slider { v -> setBand(i, ((v - 15) * 100).toShort()) })
             }
-            val value = label("0", 8f, cyan)
-            val seek = SeekBar(this).apply {
-                max = 30
-                progress = 15
-                rotation = -90f
-                progressTintList = android.content.res.ColorStateList.valueOf(green)
-                thumbTintList = android.content.res.ColorStateList.valueOf(green)
-                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                    override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) {
-                        value.text = "${p - 15}"
-                        if (fromUser) setBand(index, ((p - 15) * 100).toShort())
-                    }
-                    override fun onStartTrackingTouch(s: SeekBar?) {}
-                    override fun onStopTrackingTouch(s: SeekBar?) {}
-                })
-            }
-            col.addView(value)
-            col.addView(seek, LinearLayout.LayoutParams(dp(92), dp(42)).apply {
-                topMargin = dp(35); bottomMargin = dp(35)
+            col.addView(sb, LinearLayout.LayoutParams(dp(82), dp(42)).apply {
+                topMargin = dp(28); bottomMargin = dp(28)
             })
-            col.addView(label(hz, 8f, muted))
-            row.addView(col, LinearLayout.LayoutParams(0, dp(175), 1f))
+            col.addView(txt(hz, 8f, Color.BLACK))
+            sliders.addView(col, LinearLayout.LayoutParams(0, dp(155), 1f))
         }
-        body.addView(row)
-        val bassTitle = label("BASS BOOST", 11f, green, true)
-        body.addView(bassTitle)
+        p.addView(sliders)
+        val preset = row()
+        listOf("Flat", "Rock", "Pop", "Jazz", "Dance").forEach { name ->
+            preset.addView(button(name) { applyPreset(name) },
+                LinearLayout.LayoutParams(0, dp(36), 1f).apply { setMargins(dp(1),0,dp(1),0) })
+        }
+        p.addView(preset)
+        p.addView(txt("BASS BOOST", 9f, Color.BLACK, true))
         val bass = SeekBar(this).apply {
             max = 100
-            progress = 0
-            progressTintList = android.content.res.ColorStateList.valueOf(green)
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) {
-                    bassTitle.text = "BASS BOOST  •  $p%"
-                    try { bassBoost?.setStrength((p * 10).toShort()) } catch (_: Exception) {}
-                }
-                override fun onStartTrackingTouch(s: SeekBar?) {}
-                override fun onStopTrackingTouch(s: SeekBar?) {}
-            })
+            setOnSeekBarChangeListener(slider { v -> try { bassBoost?.setStrength((v * 10).toShort()) } catch (_: Exception) {} })
         }
-        body.addView(bass)
-        body.addView(label("Equalizer aktif setelah lagu diputar. Efek bergantung pada dukungan perangkat.", 10f, muted))
-        scroll.addView(body)
-        content.addView(scroll)
+        p.addView(bass)
+        p.addView(txt("Efek audio aktif saat perangkat mendukung dan lagu sedang diputar.", 9f, Color.DKGRAY))
+        content.addView(p)
     }
-
     private fun showPlaylist() {
-        content.removeAllViews()
-        content.addView(panelTitle("PLAYLIST EDITOR", "ON-DEVICE MUSIC COLLECTION"))
-        val info = label("${tracks.size} lagu ditemukan di perangkat", 11f, cyan)
-        info.setPadding(dp(5), dp(10), dp(5), dp(8))
-        content.addView(info)
+        screen = "PLAYLIST"; content.removeAllViews()
+        val p = classicPanel("PLAYLIST EDITOR")
+        p.addView(lcdLine("YI MUSIC PLAYLIST  •  ${tracks.size} TRACKS", 11f))
         val scroll = ScrollView(this)
-        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        tracks.forEachIndexed { index, track -> list.addView(trackRow(index, track)) }
-        scroll.addView(list)
-        content.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
-        val refresh = Button(this).apply {
-            text = "SCAN ULANG MUSIK"
-            isAllCaps = false; setTextColor(green); background = box(panel, green)
-            setOnClickListener { scanMusic() }
+        val list = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.BLACK)
         }
-        content.addView(refresh)
+        tracks.forEachIndexed { i, t -> list.addView(trackRow(i, t)) }
+        scroll.addView(list)
+        p.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+        val controls = row()
+        controls.addView(button("RESCAN") { scanMusic() }, LinearLayout.LayoutParams(0, dp(40), 1f))
+        controls.addView(button("CLEAR VIEW") { showPlaylist() }, LinearLayout.LayoutParams(0, dp(40), 1f))
+        p.addView(controls)
+        content.addView(p, LinearLayout.LayoutParams(-1, -1))
     }
-
     private fun applyPreset(name: String) {
         val values = when (name) {
-            "Rock" -> listOf(5, 3, -1, -3, 1, 3, 5, 6, 6, 5)
-            "Pop" -> listOf(-1, 2, 4, 5, 2, -1, -1, 1, 2, 2)
-            "Jazz" -> listOf(3, 2, 1, 2, -2, -2, 0, 1, 3, 4)
-            "Classical" -> listOf(4, 3, 2, 1, -1, -1, 0, 2, 3, 4)
-            "Dance" -> listOf(5, 4, 1, 0, -1, 2, 3, 4, 5, 4)
+            "Rock" -> listOf(5,3,-1,-3,1,3,5,6,6,5)
+            "Pop" -> listOf(-1,2,4,5,2,-1,-1,1,2,2)
+            "Jazz" -> listOf(3,2,1,2,-2,-2,0,1,3,4)
+            "Dance" -> listOf(5,4,1,0,-1,2,3,4,5,4)
             else -> List(10) { 0 }
         }
         values.forEachIndexed { i, v -> setBand(i, (v * 100).toShort()) }
     }
-
-    private fun setBand(index: Int, value: Short) {
+    private fun setBand(i: Int, level: Short) {
         try {
             val eq = equalizer ?: return
-            if (index < eq.numberOfBands) {
+            if (i < eq.numberOfBands) {
                 val range = eq.bandLevelRange
-                eq.setBandLevel(index.toShort(), value.coerceIn(range[0], range[1]))
+                eq.setBandLevel(i.toShort(), level.coerceIn(range[0], range[1]))
             }
         } catch (_: Exception) {}
     }
-
     private fun attachEffects(mp: MediaPlayer) {
         releaseEffects()
         try {
             equalizer = Equalizer(0, mp.audioSessionId).apply { enabled = true }
             bassBoost = BassBoost(0, mp.audioSessionId).apply { enabled = true }
-        } catch (_: Exception) {
-            releaseEffects()
-        }
+        } catch (_: Exception) { releaseEffects() }
     }
-
     private fun releaseEffects() {
         try { equalizer?.release() } catch (_: Exception) {}
         try { bassBoost?.release() } catch (_: Exception) {}
-        equalizer = null
-        bassBoost = null
+        equalizer = null; bassBoost = null
     }
-
-    private fun hasAudioPermission(): Boolean {
-        val p = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_AUDIO
-                else Manifest.permission.READ_EXTERNAL_STORAGE
-        return if (Build.VERSION.SDK_INT >= 23) checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED else true
+    private fun hasPermission(): Boolean {
+        val perm = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_AUDIO
+                   else Manifest.permission.READ_EXTERNAL_STORAGE
+        return Build.VERSION.SDK_INT < 23 || checkSelfPermission(perm) == PackageManager.PERMISSION_GRANTED
     }
-
-    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, results: IntArray) {
-        super.onRequestPermissionsResult(requestCode, permissions, results)
-        if (requestCode == 70 && results.isNotEmpty() && results[0] == PackageManager.PERMISSION_GRANTED) scanMusic()
-        else if (::nowPlaying.isInitialized) nowPlaying.text = "Izin musik diperlukan untuk membaca koleksi."
+    override fun onRequestPermissionsResult(code: Int, permissions: Array<out String>, results: IntArray) {
+        super.onRequestPermissionsResult(code, permissions, results)
+        if (code == 70 && results.isNotEmpty() && results[0] == PackageManager.PERMISSION_GRANTED) scanMusic()
+        else Toast.makeText(this, "Izin membaca musik diperlukan", Toast.LENGTH_SHORT).show()
     }
-
     private fun scanMusic() {
-        worker.execute {
+        Thread {
             val found = mutableListOf<Track>()
-            val collection = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
-            val projection = arrayOf(MediaStore.Audio.Media._ID, MediaStore.Audio.Media.TITLE, MediaStore.Audio.Media.ARTIST)
+            val uri = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+            val cols = arrayOf(MediaStore.Audio.Media._ID, MediaStore.Audio.Media.TITLE, MediaStore.Audio.Media.ARTIST)
             try {
-                contentResolver.query(collection, projection, "${MediaStore.Audio.Media.IS_MUSIC} != 0",
-                    null, "${MediaStore.Audio.Media.TITLE} COLLATE NOCASE ASC")?.use { c: Cursor ->
+                contentResolver.query(uri, cols, "${MediaStore.Audio.Media.IS_MUSIC} != 0", null,
+                    "${MediaStore.Audio.Media.TITLE} COLLATE NOCASE ASC")?.use { c: Cursor ->
                     val idCol = c.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
                     val titleCol = c.getColumnIndexOrThrow(MediaStore.Audio.Media.TITLE)
                     val artistCol = c.getColumnIndexOrThrow(MediaStore.Audio.Media.ARTIST)
                     while (c.moveToNext()) {
                         val id = c.getLong(idCol)
                         found.add(Track(id, c.getString(titleCol) ?: "Unknown",
-                            c.getString(artistCol) ?: "Unknown artist",
-                            Uri.withAppendedPath(collection, id.toString())))
+                            c.getString(artistCol) ?: "Unknown artist", Uri.withAppendedPath(uri, id.toString())))
                     }
                 }
             } catch (_: Exception) {}
             runOnUiThread {
-                tracks.clear()
-                tracks.addAll(found)
-                if (::libraryCount.isInitialized) libraryCount.text = "${tracks.size} TRACKS"
-                if (::nowPlaying.isInitialized && current !in tracks.indices)
-                    nowPlaying.text = if (tracks.isEmpty()) "Belum ada lagu ditemukan" else "Pilih lagu dari playlist"
-                if (::content.isInitialized) {
-                    // Refresh visible screen without changing the active playback screen.
-                    if (tracks.isNotEmpty() && ::libraryCount.isInitialized) showPlayer()
-                }
+                tracks.clear(); tracks.addAll(found)
+                if (screen == "PLAYER") showPlayer() else if (screen == "PLAYLIST") showPlaylist()
+                Toast.makeText(this, "${tracks.size} lagu ditemukan", Toast.LENGTH_SHORT).show()
             }
-        }
+        }.start()
     }
-
     private fun playAt(index: Int) {
         if (index !in tracks.indices) return
-        current = index
-        isPrepared = false
+        current = index; prepared = false
         try {
-            player?.release()
-            releaseEffects()
+            player?.release(); releaseEffects()
             player = MediaPlayer().apply {
                 setDataSource(this@MainActivity, tracks[index].uri)
                 setOnPreparedListener { mp ->
-                    isPrepared = true
-                    attachEffects(mp)
-                    mp.start()
-                    if (::nowPlaying.isInitialized) nowPlaying.text = tracks[index].title
-                    if (::playButton.isInitialized) playButton.text = "❚❚"
-                    if (::progress.isInitialized) progress.max = max(mp.duration, 1)
-                    if (::timeLabel.isInitialized) timeLabel.text = "00:00  /  ${formatTime(mp.duration)}"
-                    if (::visualizer.isInitialized) visualizer.isPlaying = true
+                    prepared = true; attachEffects(mp); mp.setVolume(volume, volume); mp.start()
+                    if (screen != "PLAYER") showPlayer() else {
+                        titleText.text = tracks[index].title
+                        playBtn.text = "❚❚"
+                    }
+                    if (::spectrum.isInitialized) spectrum.playing = true
                 }
                 setOnCompletionListener {
-                    if (tracks.isNotEmpty()) playAt((current + 1) % tracks.size)
+                    if (repeat) playAt(current) else next()
                 }
                 setOnErrorListener { _, _, _ ->
-                    isPrepared = false
-                    if (::nowPlaying.isInitialized) nowPlaying.text = "Gagal memutar file ini"
-                    true
+                    Toast.makeText(this@MainActivity, "Gagal memutar lagu", Toast.LENGTH_SHORT).show(); true
                 }
                 prepareAsync()
             }
-            if (::content.isInitialized && ::nowPlaying.isInitialized) {
-                // Keep player screen synchronized when a track is selected from playlist.
-                if (::libraryCount.isInitialized) showPlayer()
+            if (screen == "PLAYER") {
+                titleText.text = tracks[index].title
+                playBtn.text = "…"
             }
         } catch (_: Exception) {
-            if (::nowPlaying.isInitialized) nowPlaying.text = "Tidak dapat membuka file audio."
+            Toast.makeText(this, "Tidak dapat membuka audio", Toast.LENGTH_SHORT).show()
         }
     }
-
-    private fun togglePlayback() {
+    private fun toggle() {
         val p = player
+        if (p == null) { if (tracks.isNotEmpty()) playAt(if (current < 0) 0 else current); return }
         try {
-            if (p == null) {
-                if (tracks.isNotEmpty()) playAt(if (current < 0) 0 else current)
-            } else if (p.isPlaying) {
-                p.pause()
-                if (::playButton.isInitialized) playButton.text = "▶"
-                if (::visualizer.isInitialized) visualizer.isPlaying = false
-            } else if (isPrepared) {
-                p.start()
-                if (::playButton.isInitialized) playButton.text = "❚❚"
-                if (::visualizer.isInitialized) visualizer.isPlaying = true
+            if (p.isPlaying) pause() else if (prepared) {
+                p.start(); playBtn.text = "❚❚"
+                if (::spectrum.isInitialized) spectrum.playing = true
             }
         } catch (_: Exception) {}
     }
-
-    private fun formatTime(ms: Int): String {
-        val total = ms / 1000
-        return String.format("%02d:%02d", total / 60, total % 60)
+    private fun pause() {
+        try { player?.pause(); if (::playBtn.isInitialized) playBtn.text = "▶"; if (::spectrum.isInitialized) spectrum.playing = false } catch (_: Exception) {}
     }
-
-    private fun updateProgressLoop() {
-        if (!::progress.isInitialized || !::timeLabel.isInitialized) return
-        try {
-            val p = player
-            if (p != null && isPrepared) {
-                progress.progress = p.currentPosition
-                timeLabel.text = "${formatTime(p.currentPosition)}  /  ${formatTime(p.duration)}"
-            }
-        } catch (_: Exception) {}
-        progress.postDelayed({ if (!isFinishing && ::progress.isInitialized) updateProgressLoop() }, 500)
+    private fun stop() {
+        try { player?.pause(); player?.seekTo(0); if (::playBtn.isInitialized) playBtn.text = "▶"; if (::spectrum.isInitialized) spectrum.playing = false } catch (_: Exception) {}
     }
-
+    private fun previous() {
+        if (tracks.isEmpty()) return
+        val pos = try { player?.currentPosition ?: 0 } catch (_: Exception) { 0 }
+        if (pos > 3000) stop() else playAt((current - 1).coerceAtLeast(0))
+    }
+    private fun next() {
+        if (tracks.isEmpty()) return
+        val n = if (shuffle && tracks.size > 1) {
+            (tracks.indices.filter { it != current }.randomOrNull() ?: 0)
+        } else (current + 1) % tracks.size
+        playAt(n)
+    }
+    private fun setPlayerVolume() {
+        val left = if (balance > 0) volume * (1f - balance) else volume
+        val right = if (balance < 0) volume * (1f + balance) else volume
+        try { player?.setVolume(left, right) } catch (_: Exception) {}
+    }
+    private fun format(ms: Int): String {
+        val sec = ms.coerceAtLeast(0) / 1000
+        return String.format("%02d:%02d", sec / 60, sec % 60)
+    }
+    private fun updateLoop() {
+        if (screen == "PLAYER" && ::seek.isInitialized && prepared) {
+            try {
+                val p = player
+                if (p != null) {
+                    val duration = max(p.duration, 1)
+                    seek.progress = (p.currentPosition * 1000 / duration).coerceIn(0, 1000)
+                    timeText.text = "${format(p.currentPosition)} / ${format(duration)}"
+                    titleText.text = tracks.getOrNull(current)?.title ?: "NO TRACK"
+                }
+            } catch (_: Exception) {}
+        }
+        content.postDelayed({ if (!isFinishing) updateLoop() }, 500)
+    }
     override fun onDestroy() {
         releaseEffects()
         try { player?.release() } catch (_: Exception) {}
         player = null
-        worker.shutdownNow()
         super.onDestroy()
     }
-
     private inner class SpectrumView : View(this@MainActivity) {
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-        private val heights = FloatArray(36) { Random.nextFloat() * 0.7f + 0.1f }
-        var isPlaying = false
+        private val levels = FloatArray(32) { Random.nextFloat() * .7f + .1f }
+        var playing = false
             set(value) { field = value; invalidate() }
-
-        init { setBackgroundColor(Color.rgb(5, 12, 10)) }
-
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
-            val w = width.toFloat()
-            val h = height.toFloat()
-            paint.color = Color.rgb(50, 80, 65)
-            paint.style = Paint.Style.STROKE
-            paint.strokeWidth = dp(1).toFloat()
-            canvas.drawRect(0f, 0f, w, h, paint)
+            canvas.drawColor(Color.BLACK)
+            paint.color = Color.rgb(80, 80, 80); paint.style = Paint.Style.STROKE
+            canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), paint)
             paint.style = Paint.Style.FILL
             val gap = dp(3).toFloat()
-            val barW = (w - gap * (heights.size + 1)) / heights.size
-            heights.forEachIndexed { i, level ->
-                val barH = (h - dp(18)) * level
-                paint.color = if (i % 3 == 0) cyan else green
-                val left = gap + i * (barW + gap)
-                canvas.drawRoundRect(left, h - dp(7) - barH, left + barW, h - dp(7),
-                    dp(2).toFloat(), dp(2).toFloat(), paint)
+            val bw = (width - gap * 33) / 32f
+            levels.forEachIndexed { i, level ->
+                val h = (height - dp(8)) * level
+                paint.color = if (i % 4 == 0) Color.YELLOW else if (i % 4 == 1) Color.GREEN else Color.rgb(0, 190, 30)
+                val x = gap + i * (bw + gap)
+                canvas.drawRect(x, height - dp(4) - h, x + bw, height - dp(4).toFloat(), paint)
             }
-            if (isPlaying) {
-                for (i in heights.indices) {
-                    heights[i] = (heights[i] + (Random.nextFloat() - 0.48f) * 0.34f).coerceIn(0.08f, 1f)
-                }
+            if (playing) {
+                for (i in levels.indices) levels[i] =
+                    (levels[i] + (Random.nextFloat() - .48f) * .32f).coerceIn(.05f, 1f)
                 postInvalidateDelayed(100)
             }
         }
